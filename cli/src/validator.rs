@@ -1,7 +1,7 @@
 //! Test validator with context for testing.
 
 use {
-    crate::file::FileReader,
+    crate::{file::FileReader, output::output},
     indicatif::{ProgressBar, ProgressStyle},
     solana_rpc::rpc::JsonRpcConfig,
     solana_sdk::{
@@ -41,6 +41,13 @@ impl ValidatorContext {
             .get_account(account_id)
             .await
             .ok()
+    }
+
+    pub async fn assert_feature_is_active(&self, feature_id: &Pubkey) {
+        let account = self.get_account(feature_id).await.unwrap();
+        let feature: Feature =
+            bincode::deserialize(&account.data).expect("Feature account failed to deserialize");
+        assert!(feature.activated_at.is_some(), "Feature is not active");
     }
 
     pub async fn assert_program_is_builtin(&self, program_id: &Pubkey) {
@@ -143,17 +150,25 @@ impl ValidatorContext {
         }
     }
 
-    pub async fn wait_for_next_epoch(&self) {
+    pub async fn wait_for_next_epoch(&self, show_progress_bar: bool) {
         println!();
-        let progress_bar = progress_bar("Waiting for next epoch...");
+        let progress_bar = if show_progress_bar {
+            Some(progress_bar("Waiting for next epoch..."))
+        } else {
+            output("Waiting for next epoch...");
+            None
+        };
         let rpc_client = self.test_validator.get_async_rpc_client();
 
         let get_slots_remaining = |this_slot: u64| {
             let slots_remaining = self.slots_per_epoch - (this_slot % self.slots_per_epoch);
             let progress_bar_incr =
                 (self.slots_per_epoch - slots_remaining) * 100 / self.slots_per_epoch;
-            progress_bar.set_message(format!("Slots remaining: {}", slots_remaining));
-            progress_bar.set_position(progress_bar_incr);
+
+            if let Some(progress_bar) = &progress_bar {
+                progress_bar.set_message(format!("Slots remaining: {}", slots_remaining));
+                progress_bar.set_position(progress_bar_incr);
+            }
             slots_remaining
         };
 
@@ -167,16 +182,30 @@ impl ValidatorContext {
         }
 
         let epoch = rpc_client.get_epoch_info().await.unwrap().epoch;
-        progress_bar.finish_with_message(format!("Epoch: {}", epoch));
+
+        if let Some(progress_bar) = &progress_bar {
+            progress_bar.finish_with_message(format!("Epoch: {}", epoch));
+        }
+
         println!();
     }
 
     pub async fn start(
         migration_targets: &[MigrationTarget<'_>],
         elf_directory: &str,
+        program_logs: bool,
         slots_per_epoch: u64,
     ) -> Self {
-        solana_logger::setup();
+        if program_logs {
+            #[rustfmt::skip]
+            solana_logger::setup_with_default(
+                "solana_rbpf::vm=debug,\
+                solana_runtime::message_processor=debug,\
+                solana_runtime::system_instruction_processor=trace",
+            );
+        } else {
+            solana_logger::setup();
+        }
 
         let file_reader = FileReader::new(&[elf_directory]);
 

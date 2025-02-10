@@ -38,6 +38,9 @@ enum SubCommand {
     Stub {
         /// The program to test.
         program: Program,
+        /// Enable program logs to stdout.
+        #[arg(short, long)]
+        log: bool,
         /// Slots per epoch (defaults to 50).
         #[arg(short, long, default_value = "50")]
         slots_per_epoch: u64,
@@ -90,6 +93,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     match Cli::parse().command {
         SubCommand::Stub {
             program,
+            log,
             slots_per_epoch,
         } => {
             let program_id = program.program_id();
@@ -110,9 +114,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     elf_name: "cbmt_program_stub",
                 }],
                 ELF_DIRECTORY,
+                log,
                 slots_per_epoch,
             )
             .await;
+
+            // [TEST]: Check to make sure builtin CU meter feature is active.
+            output("Checking to see if builtin CU meter feature is active...");
+            context
+                .assert_feature_is_active(
+                    &solana_sdk::feature_set::reserve_minimal_cus_for_builtin_instructions::id(),
+                )
+                .await;
+            output("It is.");
 
             output("Checking to see if program is currently a builtin...");
             if program_id != solana_sdk::feature::id() {
@@ -123,7 +137,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             output(&format!("Activating feature {}...", feature_id));
             context.activate_feature(&feature_id).await;
 
-            context.wait_for_next_epoch().await;
+            context.wait_for_next_epoch(!log).await;
 
             output("Checking to see if program is now a BPF program...");
             context.assert_program_is_bpf(&program_id).await;
@@ -135,7 +149,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             context.run_stub_tests(&program_id).await;
             output("Success.");
 
-            context.wait_for_next_epoch().await;
+            context.wait_for_next_epoch(!log).await;
 
             output("Running stub tests again on the BPF program...");
             context.run_stub_tests(&program_id).await;
